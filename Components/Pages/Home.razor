@@ -1,0 +1,438 @@
+@page "/"
+@implements IDisposable
+@rendermode InteractiveServer
+@inject FileStorageService FileStorage
+@inject ScenarioStateService ScenarioState
+@inject ScenarioStoryService StoryService
+@inject ScenarioRepository Repository
+@inject IJSRuntime JS
+
+<PageTitle>Safety Scenario Builder</PageTitle>
+
+<div class="topbar">
+    <div>
+        <h1>Safety Scenario Generator</h1>
+        <p class="subtitle">Blazor + ASP.NET Core + SQLite</p>
+    </div>
+</div>
+
+<div class="layout">
+    <aside class="panel">
+        <section class="card">
+            <h2>1. Image</h2>
+            <InputFile OnChange="HandleUpload" accept="image/*" />
+            <div class="button-stack">
+                <button class="secondary" @onclick="RefitImage">Refit Image</button>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>2. Title</h2>
+            <input class="full-input" @bind="ScenarioState.CurrentScenario.Title" placeholder="Scenario title" />
+        </section>
+
+        <section class="card">
+            <h2>3. Tool</h2>
+            <div class="tool-grid">
+                <button class="@ToolCss("hazard")" @onclick='() => SetTool("hazard")'>Hazard Pin</button>
+                <button class="@ToolCss("arrow")" @onclick='() => SetTool("arrow")'>Arrow</button>
+                <button class="@ToolCss("zone")" @onclick='() => SetTool("zone")'>Danger Zone</button>
+                <button class="@ToolCss("text")" @onclick='() => SetTool("text")'>Text Note</button>
+                <button class="@ToolCss("delete")" @onclick='() => SetTool("delete")'>Delete</button>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>4. Hazard Type</h2>
+            <InputSelect @bind-Value="SelectedHazardType" class="full-input" @onchange="OnHazardTypeChanged">
+                @foreach (var value in Enum.GetValues<HazardType>())
+                {
+                    <option value="@value">@ToLabel(value)</option>
+                }
+            </InputSelect>
+        </section>
+
+        <section class="card">
+            <h2>5. Template Packs</h2>
+            <div class="button-stack">
+                <button class="secondary" @onclick='() => ApplyPreset("rural")'>Rural Road Pack</button>
+                <button class="secondary" @onclick='() => ApplyPreset("city")'>City / Parking Lot Pack</button>
+                <button class="secondary" @onclick='() => ApplyPreset("industry")'>Industrial / Dock Pack</button>
+                <button class="secondary" @onclick='() => ApplyPreset("school")'>School / Neighborhood Pack</button>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>6. Controls</h2>
+            <div class="button-stack">
+                <button @onclick="GenerateStory">Generate Story</button>
+                <button @onclick="SaveToDatabase">Save To Database</button>
+                <button class="secondary" @onclick="NewScenario">New Scenario</button>
+                <button class="secondary" @onclick="Undo">Undo</button>
+                <button class="danger" @onclick="ClearAll">Clear All</button>
+                <button class="secondary" @onclick="SaveScenarioLocal">Save Browser Copy</button>
+                <button class="secondary" @onclick="LoadScenarioLocal">Load Browser Copy</button>
+                <button @onclick="ExportPng">Export PNG</button>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(StatusMessage))
+            {
+                <div class="status-message">@StatusMessage</div>
+            }
+        </section>
+    </aside>
+
+    <section class="workspace">
+        <div class="canvas-toolbar">
+            <div class="legend-item"><span class="dot red"></span> Hazard</div>
+            <div class="legend-item"><span class="dot amber"></span> Zone</div>
+            <div class="legend-item"><span class="dot blue"></span> Arrow / Guidance</div>
+        </div>
+
+        <div id="canvasHost" class="canvas-shell"></div>
+
+        <div class="hint">
+            Tap or click the image to place markers. Use Arrow or Zone for more visual storytelling.
+        </div>
+    </section>
+
+    <aside class="panel">
+        <section class="card">
+            <h2>Scenario Narrative</h2>
+
+            <label class="field-label">Route Context</label>
+            <input class="full-input"
+                   @bind="ScenarioState.CurrentScenario.RouteContext"
+                   placeholder="Example: Rural road, limited shoulder, possible hidden driveways" />
+
+            <label class="field-label">Speed / Situation</label>
+            <input class="full-input"
+                   @bind="ScenarioState.CurrentScenario.SituationContext"
+                   placeholder="Example: Traveling 30-35 mph approaching residential driveways" />
+        </section>
+
+        <section class="card">
+            <h2>Generated Safety Story</h2>
+            <div class="story-output">@ScenarioState.CurrentScenario.GeneratedStory</div>
+        </section>
+
+        <section class="card">
+            <h2>Daily Talk Track</h2>
+            <div class="story-output">@ScenarioState.CurrentScenario.GeneratedTalkTrack</div>
+        </section>
+
+        <section class="card">
+            <h2>Saved Scenarios</h2>
+
+            @if (SavedScenarios.Count == 0)
+            {
+                <div class="story-output">No saved scenarios yet.</div>
+            }
+            else
+            {
+                <div class="saved-scenarios">
+                    @foreach (var scenario in SavedScenarios)
+                    {
+                        <div class="saved-scenario-item">
+                            <div class="saved-scenario-text">
+                                <strong>@scenario.Title</strong>
+                                <span>@scenario.UpdatedUtc.ToLocalTime().ToString("g")</span>
+                            </div>
+                            <div class="saved-scenario-actions">
+                                <button class="secondary small-btn" @onclick="() => LoadFromDatabase(scenario.Id)">Open</button>
+                                <button class="danger small-btn" @onclick="() => DeleteScenario(scenario.Id)">Delete</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+    </aside>
+</div>
+
+@code {
+    private readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false
+    };
+
+    private HazardType SelectedHazardType = HazardType.BlindDriveway;
+    private string SelectedTool = "hazard";
+    private string StatusMessage = string.Empty;
+    private DotNetObjectReference<Home>? _dotNetRef;
+    private List<SafetyScenarioBlazor.Data.ScenarioEntity> SavedScenarios = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshSavedScenarios();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("scenarioCanvas.init", "canvasHost", _dotNetRef);
+            await JS.InvokeVoidAsync("scenarioCanvas.setTool", SelectedTool);
+            await JS.InvokeVoidAsync("scenarioCanvas.setHazardType", SelectedHazardType.ToString());
+        }
+    }
+
+    private async Task RefreshSavedScenarios()
+    {
+        SavedScenarios = await Repository.GetAllAsync();
+    }
+
+    private async Task HandleUpload(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        var imagePath = await FileStorage.SaveImageAsync(file);
+        ScenarioState.SetImage(imagePath);
+        ScenarioState.CurrentScenario.Id = null;
+        ScenarioState.ClearActions();
+        ScenarioState.CurrentScenario.GeneratedStory = "No scenario generated yet.";
+        ScenarioState.CurrentScenario.GeneratedTalkTrack = "Add hazards, then generate a scenario.";
+
+        await JS.InvokeVoidAsync("scenarioCanvas.loadImage", imagePath, ScenarioState.CurrentScenario.Actions);
+        StatusMessage = "Image uploaded.";
+        StateHasChanged();
+    }
+
+    private async Task SetTool(string tool)
+    {
+        SelectedTool = tool;
+        await JS.InvokeVoidAsync("scenarioCanvas.setTool", tool);
+    }
+
+    private async Task OnHazardTypeChanged(ChangeEventArgs _)
+    {
+        await JS.InvokeVoidAsync("scenarioCanvas.setHazardType", SelectedHazardType.ToString());
+    }
+
+    private async Task RefitImage()
+    {
+        await JS.InvokeVoidAsync("scenarioCanvas.refit");
+    }
+
+    private void GenerateStory()
+    {
+        var result = StoryService.Generate(ScenarioState.CurrentScenario);
+        ScenarioState.CurrentScenario.GeneratedStory = result.story;
+        ScenarioState.CurrentScenario.GeneratedTalkTrack = result.talkTrack;
+        StatusMessage = "Story generated.";
+    }
+
+    private async Task SaveToDatabase()
+    {
+        if (string.IsNullOrWhiteSpace(ScenarioState.CurrentScenario.ImagePath))
+        {
+            StatusMessage = "Upload an image first.";
+            return;
+        }
+
+        var id = await Repository.SaveAsync(ScenarioState.CurrentScenario, ScenarioState.CurrentScenario.Id);
+        ScenarioState.CurrentScenario.Id = id;
+        await RefreshSavedScenarios();
+        StatusMessage = $"Scenario saved to database (ID {id}).";
+        StateHasChanged();
+    }
+
+    private async Task LoadFromDatabase(int id)
+    {
+        var entity = await Repository.GetByIdAsync(id);
+        if (entity is null)
+        {
+            StatusMessage = "Scenario not found.";
+            return;
+        }
+
+        var model = Repository.ToModel(entity);
+        model.Id = entity.Id;
+
+        ScenarioState.Replace(model);
+
+        if (!string.IsNullOrWhiteSpace(model.ImagePath))
+        {
+            await JS.InvokeVoidAsync("scenarioCanvas.loadImage", model.ImagePath, model.Actions);
+        }
+        else
+        {
+            await JS.InvokeVoidAsync("scenarioCanvas.setActions", model.Actions);
+        }
+
+        StatusMessage = $"Loaded scenario: {model.Title}";
+        StateHasChanged();
+    }
+
+    private async Task DeleteScenario(int id)
+    {
+        var deleted = await Repository.DeleteAsync(id);
+        if (!deleted)
+        {
+            StatusMessage = "Could not delete scenario.";
+            return;
+        }
+
+        if (ScenarioState.CurrentScenario.Id == id)
+        {
+            ScenarioState.Reset();
+            await JS.InvokeVoidAsync("scenarioCanvas.clear");
+        }
+
+        await RefreshSavedScenarios();
+        StatusMessage = "Scenario deleted.";
+        StateHasChanged();
+    }
+
+    private async Task NewScenario()
+    {
+        ScenarioState.Reset();
+        await JS.InvokeVoidAsync("scenarioCanvas.clear");
+        StatusMessage = "Started a new scenario.";
+        StateHasChanged();
+    }
+
+    private async Task Undo()
+    {
+        ScenarioState.Undo();
+        await JS.InvokeVoidAsync("scenarioCanvas.setActions", ScenarioState.CurrentScenario.Actions);
+        StatusMessage = "Last action removed.";
+        StateHasChanged();
+    }
+
+    private async Task ClearAll()
+    {
+        ScenarioState.ClearActions();
+        ScenarioState.CurrentScenario.GeneratedStory = "No scenario generated yet.";
+        ScenarioState.CurrentScenario.GeneratedTalkTrack = "Add hazards, then generate a scenario.";
+
+        await JS.InvokeVoidAsync("scenarioCanvas.clear");
+        StatusMessage = "Canvas cleared.";
+        StateHasChanged();
+    }
+
+    private async Task ExportPng()
+    {
+        await JS.InvokeVoidAsync("scenarioCanvas.exportPng");
+        StatusMessage = "PNG export started.";
+    }
+
+    private async Task SaveScenarioLocal()
+    {
+        var payload = JsonSerializer.Serialize(ScenarioState.CurrentScenario, _jsonOptions);
+        await JS.InvokeVoidAsync("scenarioCanvas.saveScenarioLocal", "safety-scenario-current", payload);
+        StatusMessage = "Browser copy saved.";
+    }
+
+    private async Task LoadScenarioLocal()
+    {
+        var payload = await JS.InvokeAsync<string?>("scenarioCanvas.loadScenarioLocal", "safety-scenario-current");
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            StatusMessage = "No browser copy found.";
+            return;
+        }
+
+        var scenario = JsonSerializer.Deserialize<ScenarioModel>(payload, _jsonOptions);
+        if (scenario is null)
+        {
+            StatusMessage = "Saved browser copy could not be loaded.";
+            return;
+        }
+
+        ScenarioState.Replace(scenario);
+
+        if (!string.IsNullOrWhiteSpace(scenario.ImagePath))
+        {
+            await JS.InvokeVoidAsync("scenarioCanvas.loadImage", scenario.ImagePath, scenario.Actions);
+        }
+        else
+        {
+            await JS.InvokeVoidAsync("scenarioCanvas.setActions", scenario.Actions);
+        }
+
+        StatusMessage = "Browser copy loaded.";
+        StateHasChanged();
+    }
+
+    private void ApplyPreset(string preset)
+    {
+        var lines = preset switch
+        {
+            "rural" => new[]
+            {
+                "Watch for vehicles easing out of concealed driveways.",
+                "Tree line can hide pedestrians, pets, or equipment near the shoulder.",
+                "Narrow roads reduce escape space and increase mirror strike risk.",
+                "Use horn and eye movement to clear blind driveway areas."
+            },
+            "city" => new[]
+            {
+                "Expect sudden pedestrian movement between parked cars.",
+                "Watch lot exits, backing vehicles, and vehicles cutting across lanes.",
+                "Reduce distractions when scanning signs, mirrors, and crosswalks.",
+                "Stay off curbs and protect space on both sides of the package car."
+            },
+            "industry" => new[]
+            {
+                "Look for forklifts, trailers, employee traffic, and blind dock corners.",
+                "Ground conditions may include potholes, oil, or broken pavement.",
+                "Avoid backing when possible and communicate early with horn or presence.",
+                "Scan overhead doors and lot flow before committing to a path."
+            },
+            "school" => new[]
+            {
+                "Expect children, bicycles, and unpredictable movement.",
+                "Parents may stop short, reverse, or U-turn without warning.",
+                "Bus zones and school entrances require extra lane and curb scanning.",
+                "Cover the brake and be prepared for rapid hazard changes."
+            },
+            _ => []
+        };
+
+        ScenarioState.CurrentScenario.GeneratedStory = string.Join(Environment.NewLine + Environment.NewLine, lines);
+        ScenarioState.CurrentScenario.GeneratedTalkTrack =
+            "Today’s focus:" + Environment.NewLine + Environment.NewLine +
+            string.Join(Environment.NewLine, lines.Select((x, i) => $"{i + 1}. {x}"));
+
+        StatusMessage = "Preset applied.";
+        StateHasChanged();
+    }
+
+    private string ToolCss(string tool) => SelectedTool == tool ? "tool-btn active" : "tool-btn";
+
+    private static string ToLabel(HazardType type) =>
+        type switch
+        {
+            HazardType.BlindDriveway => "Blind Driveway",
+            HazardType.Pedestrian => "Pedestrian Risk",
+            HazardType.HiddenVehicle => "Hidden Vehicle",
+            HazardType.VisibilityObstruction => "Visibility Obstruction",
+            HazardType.MailboxStop => "Mailbox / Stop Position",
+            HazardType.OncomingDrift => "Oncoming Vehicle Drift",
+            HazardType.NarrowRoad => "Narrow Road / No Shoulder",
+            HazardType.BackingRisk => "Backing Risk",
+            HazardType.SurfaceHazard => "Surface / Pothole",
+            _ => type.ToString()
+        };
+
+    [JSInvokable]
+    public Task SyncActionsJson(string actionsJson)
+    {
+        var actions = JsonSerializer.Deserialize<List<DrawAction>>(actionsJson, _jsonOptions) ?? [];
+        ScenarioState.SetActions(actions);
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        _dotNetRef?.Dispose();
+    }
+}

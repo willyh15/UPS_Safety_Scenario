@@ -1,0 +1,48 @@
+.status-message {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #1f2630;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.saved-scenarios {
+  display: grid;
+  gap: 10px;
+}
+
+.saved-scenario-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #0f141b;
+}
+
+.saved-scenario-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.saved-scenario-text span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.saved-scenario-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.small-btn {
+  padding: 8px 10px;
+  font-size: 13px;
+}

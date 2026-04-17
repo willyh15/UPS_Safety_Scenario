@@ -1,0 +1,6 @@
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.GeneratedMSBuildEditorConfig.editorconfig
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.AssemblyInfoInputs.cache
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.AssemblyInfo.cs
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.csproj.CoreCompileInputs.cache
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.MvcApplicationPartsAssemblyInfo.cache
+/opt/SafetyScenarioBlazor/obj/Debug/net8.0/SafetyScenarioBlazor.csproj.AssemblyReference.cache
